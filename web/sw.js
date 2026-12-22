@@ -1,6 +1,7 @@
 // Guarda la app para abrirla sin conexión. Siempre intenta primero la red.
-const CACHE = 'clima-v1';
-const SHELL = ['./', 'index.html', 'styles.css', 'app.js', 'logic.js', 'manifest.webmanifest',
+const CACHE = 'clima-v2';
+const SHELL = ['./', 'index.html', 'styles.css', 'app.js', 'logic.js', 'art.js', 'manifest.webmanifest',
+  'fonts/inter.woff2', 'fonts/instrument-serif.woff2',
   'icons/icon-192.png', 'icons/icon-512.png'];
 
 self.addEventListener('install', (e) => {

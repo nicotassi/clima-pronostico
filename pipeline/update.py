@@ -32,6 +32,8 @@ def update_history(history, today, errors, backfill, workers):
             value["ts"] = sorted(set(value["ts"]) | set(old["ts"]))
             if value["rain"] is None or (old["rs"] == "synop" and value["rs"] != "synop"):
                 value["rain"], value["rs"] = old["rain"], old["rs"]
+            if "w" in old:
+                value["w"] = [v if v is not None else o for v, o in zip(value["w"], old["w"])]
         history[d]["obs"] = value
 
     for d, models in openmeteo.history(days, errors).items():

@@ -3,25 +3,26 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Clima Rosario</title>
-<meta name="description" content="Pronóstico para Rosario que compara modelos y dice cuánta confianza tenerle.">
-<meta name="theme-color" content="#f3f4f6" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#101113" media="(prefers-color-scheme: dark)">
+<title>Clima</title>
+<meta name="description" content="El pronóstico donde estás, comparando varios modelos, y cuánta confianza tenerle.">
+<meta name="theme-color" content="#f7f4ee" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#151412" media="(prefers-color-scheme: dark)">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icons/icon-192.png">
 <link rel="apple-touch-icon" href="icons/icon-192.png">
+<link rel="preload" href="fonts/inter.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="styles.css">
 <script>try{const t=localStorage.getItem('tema');if(t)document.documentElement.dataset.theme=t}catch{}</script>
 </head>
 <body>
 <header>
-  <div><h1>Rosario</h1><p id="updated">Cargando…</p></div>
+  <div><h1 id="place">Clima</h1><p id="updated">Buscando dónde estás…</p></div>
   <button id="refresh" type="button" aria-label="Actualizar">↻</button>
 </header>
 <div id="notices" role="status"></div>
 <main id="view"><p class="card">Buscando el pronóstico…</p></main>
 <nav aria-label="Secciones">
-  <a href="#hoy">Hoy</a><a href="#horas">24 horas</a><a href="#dias">7 días</a><a href="#aciertos">Aciertos</a><a href="#mas">Más</a>
+  <a href="#hoy"><span>🏠</span>Hoy</a><a href="#horas"><span>🕒</span>24 horas</a><a href="#dias"><span>🗓️</span>7 días</a><a href="#mas"><span>⋯</span>Más</a>
 </nav>
 <noscript>Esta app necesita JavaScript.</noscript>
 <script type="module" src="app.js"></script>

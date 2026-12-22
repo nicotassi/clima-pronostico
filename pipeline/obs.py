@@ -128,6 +128,16 @@ def fetch_metar_history(start_utc, end_utc):
     return out
 
 
+def hourly_rain(metar, day):
+    """Para cada hora local: 1 si algún reporte entre h y h+1 informó lluvia, 0 si no, None sin reportes."""
+    out = []
+    for h in range(24):
+        a = local_to_utc(day, h)
+        seen = [wet for t, (_, wet) in metar.items() if a < t <= a + timedelta(hours=1)]
+        out.append(int(any(seen)) if seen else None)
+    return out
+
+
 def metar_window_dry(metar, end):
     """True si hay METAR casi todas las horas de la ventana y ninguno informa lluvia."""
     hours = 0
@@ -186,7 +196,7 @@ def observations(days, errors):
                 rs = "synop"
             elif metar and metar_window_dry(metar, window_end):
                 rain, rs = 0.0, "metar"
-        out[d.isoformat()] = {"t": temps, "ts": sorted(src), "rain": rain, "rs": rs}
+        out[d.isoformat()] = {"t": temps, "ts": sorted(src), "rain": rain, "rs": rs, "w": hourly_rain(metar, d)}
     log(f"observaciones: {len(out)} días, {sum(v['rain'] is not None for v in out.values())} con lluvia conocida")
     return out
 

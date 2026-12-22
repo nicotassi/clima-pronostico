@@ -192,7 +192,7 @@ def history(days, errors, workers=8):
     needed = set()
     for d in days:
         for lead in range(WRF_MAX_LEAD + 1):
-            for valid in temp_times[d] + rain_times[d]:
+            for valid in temp_times[d] + rain_times[d] + [local_to_utc(d, 24)]:
                 init, fh = cycle_for(valid, lead)
                 if init + timedelta(hours=fh) <= now_utc():
                     needed.add((init, fh))
@@ -205,15 +205,19 @@ def history(days, errors, workers=8):
 
     out = {}
     for d in days:
-        temps, rain = [], []
+        temps, rain, hourly = [], [], []
         for lead in range(WRF_MAX_LEAD + 1):
             t = [value(x, lead, "T2") for x in temp_times[d]]
             t = [None if v is None else round(v, 1) for v in t]
             temps.append(t if any(v is not None for v in t) else None)
             p = [value(x, lead, "PP") for x in rain_times[d]]
             rain.append(None if any(v is None for v in p) else round(sum(max(v, 0) for v in p), 1))
+            # lluvia entre h y h+1
+            q = [value(x + timedelta(hours=1), lead, "PP") for x in temp_times[d]]
+            q = [None if v is None else round(max(v, 0), 1) for v in q]
+            hourly.append(q if any(v is not None for v in q) else None)
         if any(temps):
-            out[d.isoformat()] = {"t": temps, "r": rain}
+            out[d.isoformat()] = {"t": temps, "r": rain, "p": hourly}
     if not out:
         errors.append("WRF SMN: no se pudo leer ningún archivo histórico")
     return out

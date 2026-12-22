@@ -21,7 +21,7 @@ def fetch_model(model, start, end):
 
 def day_values(index, hourly, d):
     """Temperaturas del día local y lluvia de 9 h a 9 h, para cada anticipación."""
-    temps, rain = [], []
+    temps, rain, hours = [], [], []
     for lead in range(MAX_LEAD + 1):
         suffix = "" if lead == 0 else f"_previous_day{lead}"
         ts = hourly.get("temperature_2m" + suffix, [])
@@ -31,6 +31,13 @@ def day_values(index, hourly, d):
             i = index.get(f"{d.isoformat()}T{h:02d}:00")
             day_t.append(ts[i] if i is not None and ts else None)
         temps.append(day_t if any(v is not None for v in day_t) else None)
+        # lluvia caída entre h y h+1 (el valor de cada hora es el acumulado de la anterior)
+        per_hour = []
+        for h in range(24):
+            next_day, next_h = (d + timedelta(days=1), 0) if h == 23 else (d, h + 1)
+            i = index.get(f"{next_day.isoformat()}T{next_h:02d}:00")
+            per_hour.append(ps[i] if i is not None and ps else None)
+        hours.append(per_hour if any(v is not None for v in per_hour) else None)
         # precipitación = acumulado de la hora anterior: 10:00 de d a 09:00 de d+1
         window = [(d, h) for h in range(10, 24)] + [(d + timedelta(days=1), h) for h in range(10)]
         vals = []
@@ -38,7 +45,7 @@ def day_values(index, hourly, d):
             i = index.get(f"{day.isoformat()}T{h:02d}:00")
             vals.append(ps[i] if i is not None and ps else None)
         rain.append(None if any(v is None for v in vals) else round(sum(vals), 1))
-    return {"t": temps, "r": rain}
+    return {"t": temps, "r": rain, "p": hours}
 
 
 def history(days, errors):

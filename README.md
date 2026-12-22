@@ -1,6 +1,6 @@
 # Clima Rosario
 
-App web instalable con el pronóstico para Rosario: compara ECMWF AIFS, ECMWF IFS,
+App web instalable con el pronóstico donde estés (ajustada para Rosario y alrededores): compara ECMWF AIFS, ECMWF IFS,
 ICON, GFS y el WRF 4 km del SMN, pondera según cuánto acertó cada uno en el
 aeropuerto de Rosario y muestra cuánta confianza tenerle. Uso personal.
 
@@ -16,16 +16,16 @@ aeropuerto de Rosario y muestra cuánta confianza tenerle. Uso personal.
 Cada hora: medición actual, y el WRF si hay corrida nueva. Una vez por día
 (después de las 10 h): observaciones, pronósticos pasados, pesos y ranking.
 
-## Cómo se calculan los pesos
+## Qué hace con los datos
 
-- Ventana: los últimos 60 días con datos. Con menos de 20, pesos iguales.
-- Peso = 1 / error². Temperatura: error absoluto medio hora a hora.
-  Lluvia: error cuadrático medio del acumulado de 9 a 9 h (el día pluviométrico oficial).
-- Por separado para cada anticipación (mismo día a 6 días).
-- Verificación: últimos 90 días, cada uno con pesos calculados solo con días anteriores.
-  Si la mezcla no le gana a todos los modelos, se usa el que más acertó en la ventana.
-  Como esa decisión se toma mirando la prueba, el error real del sistema puede ser
-  algo mayor que el que muestra la tabla.
+- **Mezcla:** peso = 1 / error², con los últimos 60 días, por anticipación. Si en días no usados
+  la mezcla no le gana a cada modelo, usa el mejor.
+- **Próximas horas:** corrige la temperatura con la medición del aeropuerto; el efecto se apaga en unas 4 horas.
+- **Chance de lluvia por hora:** regresión logística sobre lo que dicen los modelos, ajustada con
+  180 días de reportes del aeropuerto.
+- **Semáforo:** dispersión de los modelos ponderada por sus aciertos.
+- **Ubicación:** la del teléfono (redondeada a ~1 km). A más de 40 km de Rosario no usa la medición
+  local, el WRF ni los pesos.
 
 ## Fuentes
 

@@ -9,7 +9,9 @@ calculan solo con días que ya habían terminado al momento de hacer ese
 pronóstico, y se compara el combinado contra cada modelo en esos mismos días.
 """
 from datetime import date, timedelta
-from math import sqrt
+from math import log1p, sqrt
+
+import numpy as np
 
 from .common import MAX_LEAD, OPENMETEO_MODELS, WRF, WRF_MAX_LEAD
 
@@ -157,6 +159,55 @@ def evaluate(history, var, lead):
     return out
 
 
+# Probabilidad de lluvia en una hora dada: regresión logística sobre tres datos
+# de los modelos, ajustada contra los reportes del aeropuerto.
+RAIN_HOUR_MM = 0.1
+CALIBRATION_DAYS = 180
+
+
+def rain_features(series, h):
+    """series = lluvia horaria de cada modelo. Mismo cálculo que hace la app (logic.js)."""
+    exact, near, mm = [], [], []
+    for p in series:
+        if p[h] is None:
+            continue
+        exact.append(p[h] >= RAIN_HOUR_MM)
+        near.append(max(v or 0 for v in p[max(h - 1, 0):h + 2]) >= RAIN_HOUR_MM)
+        mm.append(p[h])
+    if not mm:
+        return None
+    return [1.0, mean(exact), mean(near), log1p(mean(mm))]
+
+
+def fit_logistic(rows, truth, ridge=1.0):
+    x, y = np.array(rows, float), np.array(truth, float)
+    penalty = np.diag([0.0] + [ridge] * (x.shape[1] - 1))
+    w = np.zeros(x.shape[1])
+    for _ in range(30):
+        p = 1 / (1 + np.exp(-x @ w))
+        hessian = (x * (p * (1 - p))[:, None]).T @ x + penalty + 1e-9 * np.eye(len(w))
+        w -= np.linalg.solve(hessian, x.T @ (p - y) + penalty @ w)
+    return w
+
+
+def rain_probability(history, lead):
+    rows, truth, days = [], [], 0
+    for d in sorted(history)[-CALIBRATION_DAYS:]:
+        wet = (history[d].get("obs") or {}).get("w")
+        series = [s for m in models_for(lead) if (s := pick(history[d], m, "p", lead))]
+        if not wet or not series:
+            continue
+        days += 1
+        for h in range(24):
+            f = rain_features(series, h) if wet[h] is not None else None
+            if f:
+                rows.append(f)
+                truth.append(wet[h])
+    if days < MIN_DAYS or sum(truth) < 30:
+        return None
+    return {"coef": [round(float(v), 4) for v in fit_logistic(rows, truth)], "days": days}
+
+
 def build(history, generated):
     obs_days = [d for d, v in history.items() if v.get("obs")]
     rain = [history[d]["obs"] for d in obs_days if history[d]["obs"].get("rain") is not None]
@@ -173,4 +224,5 @@ def build(history, generated):
         },
         "temp": {str(n): evaluate(history, "temp", n) for n in range(MAX_LEAD + 1)},
         "rain": {str(n): evaluate(history, "rain", n) for n in range(MAX_LEAD + 1)},
+        "rain_hour": {str(n): rain_probability(history, n) for n in range(MAX_LEAD + 1)},
     }

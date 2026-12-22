@@ -29,6 +29,15 @@ class Synop(unittest.TestCase):
         self.assertFalse(obs.RAIN_CODES.search(" 9999 TS FEW050CB 26/24 Q1005"))
 
 
+class HourlyRain(unittest.TestCase):
+    def test_reporte_cuenta_para_la_hora_que_termina(self):
+        day = date(2026, 1, 10)
+        metar = {datetime(2026, 1, 10, 4, 0, tzinfo=UTC): (20, True)}  # 1:00 hora local
+        wet = obs.hourly_rain(metar, day)
+        self.assertEqual(wet[0], 1)
+        self.assertIsNone(wet[5])
+
+
 class Wrf(unittest.TestCase):
     def test_ciclo_segun_anticipacion(self):
         valid = datetime(2026, 1, 10, 15, tzinfo=UTC)

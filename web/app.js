@@ -1,323 +1,341 @@
 import {
-  MODELS, artNow, addDays, parseOpenMeteo, buildDay, hourly, headline, icon, dayIcon, cardinal,
+  MODELS, artNow, addDays, addHours, parseOpenMeteo, buildDay, hourly, nowcast, rainWindows,
+  headline, sky, daySky, cardinal, windowText, hh, EMOJI,
 } from './logic.js';
+import { art } from './art.js';
 
-const LAT = -32.9036, LON = -60.785;
+const AIRPORT = { lat: -32.9036, lon: -60.785 };
+const DEFAULT_PLACE = { lat: -32.9, lon: -60.91, name: 'Roldán' };
+const NEAR_KM = 40; // hasta acá valen la medición del aeropuerto, el WRF y los pesos
 const OM_MODELS = ['ecmwf_aifs025_single', 'ecmwf_ifs', 'icon_seamless', 'ncep_gfs_seamless'];
-const OM_URL = 'https://api.open-meteo.com/v1/forecast?latitude=' + LAT + '&longitude=' + LON
-  + '&timezone=America%2FArgentina%2FBuenos_Aires&forecast_days=8&hourly=temperature_2m,precipitation,'
-  + 'weather_code,wind_speed_10m,wind_direction_10m,wind_gusts_10m,cloud_cover&models=';
+const omUrl = (p, m) => `https://api.open-meteo.com/v1/forecast?latitude=${p.lat}&longitude=${p.lon}`
+  + '&timezone=America%2FArgentina%2FBuenos_Aires&forecast_days=8&hourly=temperature_2m,apparent_temperature,'
+  + `precipitation,weather_code,wind_speed_10m,wind_direction_10m,wind_gusts_10m,cloud_cover&models=${m}`;
 const LINKS = { radar: 'https://www.smn.gob.ar/radar', alertas: 'https://www.smn.gob.ar/alertas' };
 const CACHE_KEY = 'clima-ultimo';
 const LEVEL = { verde: 'Confianza alta', amarillo: 'Confianza media', rojo: 'Confianza baja', gris: 'Sin comparación' };
+const SKY = { sol: 'despejado', luna: 'despejado', parcial: 'algo nublado', 'parcial-noche': 'algo nublado', nublado: 'nublado', lluvia: 'lluvia', tormenta: 'tormenta' };
 
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const num = (v, d = 0) => (v == null ? '–' : v.toLocaleString('es-AR', { minimumFractionDigits: d, maximumFractionDigits: d }));
-const deg = (v) => (v == null ? '–' : num(Math.round(v)) + '°');
-const mm = (v) => (v == null ? '–' : (v < 0.05 ? '0' : num(v, 1)) + ' mm');
-const name = (m) => MODELS[m]?.name ?? m;
+const deg = (v) => (v == null ? '–' : num(Math.round(v) || 0) + '°');
+const mm = (v) => (v == null ? '–' : (v < 0.05 ? '0' : num(v, v < 10 ? 1 : 0)) + ' mm');
+const pct = (p) => (p == null ? '' : p < 0.1 ? '' : Math.round(p * 20) * 5 + '%');
 const when = (iso) => new Intl.DateTimeFormat('es-AR', {
   timeZone: 'America/Argentina/Buenos_Aires', weekday: 'short', day: 'numeric', month: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
 }).format(new Date(iso));
+const clock = (iso) => new Intl.DateTimeFormat('es-AR', { timeZone: 'America/Argentina/Buenos_Aires', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(iso));
 const dayName = (date, i) => (i === 0 ? 'Hoy' : i === 1 ? 'Mañana'
-  : new Intl.DateTimeFormat('es-AR', { weekday: 'short', day: 'numeric', timeZone: 'UTC' }).format(new Date(date + 'T12:00Z')));
-const badge = (level) => `<span class="badge ${level}"><span class="dot"></span>${LEVEL[level]}</span>`;
+  : new Intl.DateTimeFormat('es-AR', { weekday: 'long', timeZone: 'UTC' }).format(new Date(date + 'T12:00Z')));
+const badge = (level) => `<span class="badge ${level}"><i></i>${LEVEL[level]}</span>`;
 
-let data = null;       // {fetchedAt, models, wrf, skill, obs, status, failed}
-let fromCache = false;
-let loadError = null;
-let rankVar = 'temp', rankLead = 1;
+let data = null;   // {fetchedAt, place, models, wrf, skill, obs, status, failed}
+let notice = null; // problema de conexión o de ubicación
+let locationNote = null;
+let loading = false;
+
+function km(a, b) {
+  const rad = Math.PI / 180;
+  const x = (b.lon - a.lon) * rad * Math.cos(((a.lat + b.lat) / 2) * rad);
+  return Math.hypot(x, (b.lat - a.lat) * rad) * 6371;
+}
 
 async function getJSON(url, ms = 25000) {
   const r = await fetch(url, { signal: AbortSignal.timeout(ms), cache: 'no-cache' });
   if (!r.ok) throw new Error('HTTP ' + r.status);
   return r.json();
 }
-
 function readCache() {
-  try { return JSON.parse(localStorage.getItem(CACHE_KEY)); } catch { return null; }
+  try { const d = JSON.parse(localStorage.getItem(CACHE_KEY)); return d?.place ? d : null; } catch { return null; }
+}
+
+// Ubicación del teléfono, redondeada a ~1 km. Sin permiso se usa la última conocida o Roldán.
+async function locate(last) {
+  locationNote = null;
+  try {
+    const pos = await new Promise((ok, fail) => navigator.geolocation.getCurrentPosition(ok, fail, { timeout: 8000, maximumAge: 10 * 60e3 }));
+    const p = { lat: Math.round(pos.coords.latitude * 100) / 100, lon: Math.round(pos.coords.longitude * 100) / 100 };
+    if (last && last.lat === p.lat && last.lon === p.lon && last.name !== 'Tu ubicación') return { ...last, auto: true };
+    try {
+      const g = await getJSON(`https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${p.lat}&longitude=${p.lon}&localityLanguage=es`, 6000);
+      return { ...p, name: g.locality || g.city || g.principalSubdivision || 'Tu ubicación', auto: true };
+    } catch { return { ...p, name: 'Tu ubicación', auto: true }; }
+  } catch {
+    const p = last ?? DEFAULT_PLACE;
+    locationNote = `No pude saber dónde estás: muestro ${p.name}. Para que sea automático, permitile la ubicación a la app.`;
+    return { ...p, auto: false };
+  }
 }
 
 async function load() {
-  $('#refresh').disabled = true;
-  const results = await Promise.allSettled([
-    ...OM_MODELS.map((m) => getJSON(OM_URL + m).then(parseOpenMeteo).then((h) => {
-      if (!Object.keys(h).length) throw new Error('respuesta vacía');
-      return h;
-    })),
-    getJSON('data/wrf.json'), getJSON('data/skill.json'), getJSON('data/obs.json'), getJSON('data/status.json'),
-  ]);
-  $('#refresh').disabled = false;
-  const val = (i) => (results[i].status === 'fulfilled' ? results[i].value : null);
-  const models = {}, failed = [];
-  OM_MODELS.forEach((m, i) => { if (val(i)) models[m] = val(i); else failed.push(name(m)); });
-  if (!Object.keys(models).length) {
-    // Sin ningún modelo en vivo no se mezcla nada: se muestra el último guardado completo.
-    fromCache = true;
-    loadError = navigator.onLine ? 'No se pudo consultar Open-Meteo.' : 'Sin conexión.';
-    data = data ?? readCache();
-  } else {
-    fromCache = false;
-    loadError = null;
-    const old = readCache() ?? {};
-    const [wrf, skill, obs, status] = [4, 5, 6, 7].map(val);
-    data = { fetchedAt: new Date().toISOString(), models, failed, wrf, skill: skill ?? old.skill, obs, status };
-    try { localStorage.setItem(CACHE_KEY, JSON.stringify(data)); } catch { /* sin espacio */ }
-  }
-  render();
-}
-
-function sources() {
-  const s = { ...data.models };
-  const w = data.wrf;
-  if (w?.hours && Date.now() - Date.parse(w.cycle) < 30 * 3600e3) s.smn_wrf = w.hours;
-  return s;
-}
-
-function notices() {
-  const list = [];
-  if (fromCache && data) list.push(`${loadError} Estás viendo el pronóstico guardado del ${when(data.fetchedAt)}.`);
-  if (data && !fromCache) {
-    if (data.failed.length) list.push(`No respondió: ${data.failed.join(', ')}. El pronóstico se arma con el resto.`);
-    if (!data.wrf) list.push('El WRF del SMN no está disponible por ahora.');
-    else if (Date.now() - Date.parse(data.wrf.cycle) > 30 * 3600e3) list.push(`El WRF del SMN está desactualizado (corrida del ${when(data.wrf.cycle)}) y no se usa.`);
-    if (!data.skill) list.push('Todavía no hay historial de aciertos: todos los modelos pesan igual.');
-    else {
-      if (Date.now() - Date.parse(data.skill.generated) > 72 * 3600e3) list.push(`Los pesos no se actualizan desde el ${when(data.skill.generated)}.`);
-      if (data.skill.temp['1']?.equal || data.skill.rain['1']?.equal) list.push('Hay pocos días evaluados: los modelos pesan igual.');
+  if (loading) return;
+  loading = true;
+  $('#refresh').classList.add('spin');
+  try {
+    const old = readCache();
+    const place = await locate(old?.place);
+    const near = km(place, AIRPORT) <= NEAR_KM;
+    const results = await Promise.allSettled([
+      ...OM_MODELS.map((m) => getJSON(omUrl(place, m)).then(parseOpenMeteo).then((h) => {
+        if (!Object.keys(h).length) throw new Error('respuesta vacía');
+        return h;
+      })),
+      getJSON('data/wrf.json'), getJSON('data/skill.json'), getJSON('data/obs.json'), getJSON('data/status.json'),
+    ]);
+    const val = (i) => (results[i].status === 'fulfilled' ? results[i].value : null);
+    const models = {}, failed = [];
+    OM_MODELS.forEach((m, i) => { if (val(i)) models[m] = val(i); else failed.push(MODELS[m].name); });
+    if (!Object.keys(models).length) {
+      // Sin ningún modelo en vivo no se mezcla nada: se muestra el último guardado completo.
+      notice = navigator.onLine ? 'No se pudo consultar Open-Meteo.' : 'Sin conexión.';
+      data = data ?? old;
+    } else {
+      notice = null;
+      const [wrf, skill, obs, status] = [4, 5, 6, 7].map(val);
+      data = { fetchedAt: new Date().toISOString(), place, models, failed, wrf, skill: skill ?? old?.skill, obs, status };
+      try { localStorage.setItem(CACHE_KEY, JSON.stringify(data)); } catch { /* sin espacio */ }
     }
-    if (data.status?.errors?.length) list.push('La última actualización automática tuvo fallas en alguna fuente (detalle en “Más”).');
+  } finally {
+    loading = false;
+    $('#refresh').classList.remove('spin');
+    render();
   }
-  $('#notices').innerHTML = list.map((t) => `<div class="notice">⚠️ ${esc(t)}</div>`).join('');
 }
 
-function modeText(day) {
-  const one = (mode, weights) => (mode === 'mejor' ? `solo ${name(Object.keys(weights)[0])} (acierta más que la mezcla)`
-    : mode === 'iguales' ? 'promedio con pesos iguales' : 'mezcla según aciertos');
-  return `Temperatura: ${one(day.tempMode, day.tempWeights)}. Lluvia: ${one(day.rainMode, day.rainWeights)}.`;
+// Todo lo que depende de dónde estás
+function context() {
+  const near = km(data.place, AIRPORT) <= NEAR_KM;
+  const sources = { ...data.models };
+  const w = data.wrf;
+  if (near && w?.hours && Date.now() - Date.parse(w.cycle) < 30 * 3600e3) sources.smn_wrf = w.hours;
+  // Lejos de Rosario los pesos no valen (pesos iguales); la calibración de lluvia se usa igual, como aproximación
+  const skill = near ? data.skill : { rain_hour: data.skill?.rain_hour };
+  const o = near ? data.obs : null;
+  const obs = o?.temp != null && Date.now() - Date.parse(o.time) < 2 * 3600e3 ? o : null;
+  return { near, sources, skill, obs };
+}
+
+function next24(c) {
+  let hours = hourly(c.sources, c.skill, artNow(), 24);
+  if (c.obs) hours = nowcast(hours, c.obs.temp, artNow(Date.parse(c.obs.time)));
+  return hours;
+}
+
+function notices(c) {
+  const list = [];
+  if (notice && data) list.push(`${notice} Estás viendo el pronóstico de las ${when(data.fetchedAt)}.`);
+  if (locationNote) list.push(locationNote);
+  if (data && !notice) {
+    if (data.failed.length) list.push(`No respondió ${data.failed.join(', ')}. Se usa el resto.`);
+    if (!c.near) list.push('Estás lejos de Rosario: no hay medición local ni WRF, y los modelos pesan igual.');
+    else if (!c.sources.smn_wrf) list.push('El WRF del SMN no está disponible por ahora.');
+    if (c.near && !data.skill) list.push('Todavía no hay historial: los modelos pesan igual.');
+    else if (c.near && Date.now() - Date.parse(data.skill.generated) > 72 * 3600e3) list.push(`El ajuste de los modelos no se actualiza desde el ${when(data.skill.generated)}.`);
+  }
+  $('#notices').innerHTML = list.map((t) => `<p class="notice">${esc(t)}</p>`).join('');
+}
+
+const links = () => `<div class="links">
+  <a href="${LINKS.radar}" target="_blank" rel="noopener"><span>📡</span>Radar SMN</a>
+  <a href="${LINKS.alertas}" target="_blank" rel="noopener"><span>⚠️</span>Alertas SMN</a></div>`;
+
+function rainCard(hours) {
+  const windows = rainWindows(hours);
+  const today = artNow().slice(0, 10);
+  const items = windows.map((w) => `<li><span class="emoji">${w.storm ? '⛈️' : '🌧️'}</span>
+    <div><b>${w.from.startsWith(today) ? '' : 'Mañana '}${windowText(w)}</b>
+    <small>${w.max ? `hasta ${pct(w.max)} de chance · ` : ''}${mm(w.mm)}</small></div></li>`).join('');
+  return `<section class="card"><h2>Lluvia en las próximas 24 h</h2>
+    ${windows.length ? `<ul class="windows">${items}</ul>` : '<p class="muted">No se espera lluvia.</p>'}</section>`;
 }
 
 const views = {
-  hoy(s) {
+  hoy(c) {
     const now = artNow(), today = now.slice(0, 10);
-    const day = buildDay(s, data.skill, today, 0);
-    const rest = hourly(s, data.skill, now, 24 - Number(now.slice(11, 13)));
-    const h = rest[0];
-    const o = data.obs;
-    const fresh = o?.temp != null && Date.now() - Date.parse(o.time) < 2 * 3600e3;
-    const temp = fresh ? o.temp : h.temp;
-    const wind = fresh && o.wind_kmh != null ? o.wind_kmh : h.wind;
-    const dir = fresh && o.wind_kmh != null ? o.wind_dir : h.dir;
+    const day = buildDay(c.sources, c.skill, today, 0);
+    const hours = next24(c);
+    const h = hours[0];
+    const rest = hours.filter((x) => x.t.startsWith(today));
+    const o = c.obs;
+    const temp = o ? o.temp : h.temp;
+    const feels = temp == null || h.feels == null ? null : temp + (h.feels - h.temp);
+    const raining = o && /RA|DZ/.test(o.weather ?? '') ? (o.weather.includes('TS') ? 'tormenta' : 'lluvia') : null;
+    const kind = raining ?? sky(h);
+    const wind = o?.wind_kmh ?? h.wind;
+    const dir = o?.wind_kmh != null ? o.wind_dir : h.dir;
+    const max = day.tmax == null || !o ? day.tmax : Math.max(day.tmax, o.temp);
+    const min = day.tmin == null || !o ? day.tmin : Math.min(day.tmin, o.temp);
+    const strip = hours.map((x, i) => `<li><small>${i === 0 ? 'Ahora' : hh(x.t) + ' h'}</small><span class="emoji">${EMOJI[sky(x)]}</span>
+      <b>${deg(i === 0 ? temp : x.temp)}</b><small class="drop-pct">${pct(x.prob)}</small></li>`).join('');
     return `
-      <section class="card">
-        <p class="headline">${esc(headline(day, rest))}</p>
-        <div class="now"><span class="big">${deg(temp)}</span><span class="emoji" aria-hidden="true">${icon(h)}</span></div>
-        <p class="muted">${fresh ? `Ahora, medido en el aeropuerto de Rosario (${when(o.time)})` : 'Ahora, estimado por los modelos (no hay medición reciente)'}</p>
-        <a href="#dias" style="text-decoration:none;color:inherit">${badge(day.confidence.level)}</a>
-        <p class="muted">Hoy los modelos: ${esc(day.confidence.reasons.join('; '))}.</p>
+      <section class="hero">
+        <div class="hero-top">
+          <div><p class="big">${deg(temp)}</p><p class="feels">Sensación <b>${deg(feels)}</b></p></div>
+          ${art(kind, SKY[kind])}
+        </div>
+        <p class="headline">${raining ? 'Está lloviendo. ' : ''}${esc(headline(day, rest))}</p>
+        <p class="fine">${o ? `Medido en el aeropuerto a las ${clock(o.time)}` : 'Estimado por los modelos'}</p>
       </section>
+      <section class="card flush"><ul class="strip">${strip}</ul></section>
+      ${rainCard(hours)}
       <div class="tiles">
-        <div class="tile"><span>Máxima</span><b>${deg(day.tmax)}</b></div>
-        <div class="tile"><span>Mínima</span><b>${deg(day.tmin)}</b></div>
-        <div class="tile"><span>Viento ${fresh ? 'ahora' : ''}</span><b>${num(wind == null ? null : Math.round(wind))} <small>km/h</small></b>
-          <span>${dir != null && wind >= 2 ? 'del ' + cardinal(dir) : ''}${day.gust != null ? ` · ráfagas hoy hasta ${num(Math.round(day.gust))}` : ''}</span></div>
-        <div class="tile"><span>Lluvia hoy</span><b>${mm(day.rain)}</b><span>${day.wet} de ${day.rainModels} modelos prevén 1 mm o más</span></div>
+        <div class="tile"><small>Máxima · mínima</small><b>${deg(max)} <em>${deg(min)}</em></b></div>
+        <div class="tile"><small>Lluvia hoy</small><b>${mm(day.rain)}</b></div>
+        <div class="tile"><small>Viento ${dir != null && wind >= 2 ? 'del ' + cardinal(dir) : ''}</small><b>${num(wind == null ? null : Math.round(wind))} <em>km/h</em></b></div>
+        <div class="tile"><small>Ráfagas hoy</small><b>${num(day.gust == null ? null : Math.round(day.gust))} <em>km/h</em></b></div>
       </div>
-      <div class="links"><a href="${LINKS.radar}" target="_blank" rel="noopener">Radar SMN ↗</a><a href="${LINKS.alertas}" target="_blank" rel="noopener">Alertas SMN ↗</a></div>
-      <p class="muted">${esc(modeText(day))}</p>`;
+      <section class="card">${badge(day.confidence.level)}<p class="muted">${esc(day.confidence.reasons.join(' y '))}.</p></section>
+      ${links()}`;
   },
 
-  horas(s) {
-    const hs = hourly(s, data.skill, artNow(), 24);
-    const rows = hs.map((h, i) => `${i === 0 || h.t.endsWith('00:00') ? `<tr class="sep"><td colspan="5">${dayName(h.t.slice(0, 10), h.t.slice(0, 10) === artNow().slice(0, 10) ? 0 : 1)}</td></tr>` : ''}
-      <tr><td>${h.t.slice(11, 16)}</td><td>${icon(h)}</td><td>${deg(h.temp)}</td><td>${mm(h.rain)}</td>
-      <td>${num(h.wind == null ? null : Math.round(h.wind))} km/h ${h.dir == null ? '' : `<span class="muted">${cardinal(h.dir)}</span>`}</td></tr>`).join('');
-    return `
-      <section class="card"><h2>Temperatura (°C)</h2><div class="chart" data-chart="temp"></div><p class="tip muted">Tocá el gráfico para ver cada hora.</p></section>
-      <section class="card"><h2>Lluvia por hora (mm)</h2><div class="chart" data-chart="rain"></div><p class="tip muted"></p></section>
-      <section class="card scroll"><table><thead><tr><th>Hora</th><th></th><th>Temp.</th><th>Lluvia</th><th>Viento</th></tr></thead><tbody>${rows}</tbody></table></section>`;
-  },
-
-  dias(s) {
+  horas(c) {
+    const hours = next24(c);
     const today = artNow().slice(0, 10);
-    const cards = Array.from({ length: 7 }, (_, i) => {
-      const d = buildDay(s, data.skill, addDays(today, i), i);
-      const rows = Object.keys(d.stats).map((m) => {
-        const x = d.stats[m];
-        if (x.tmax == null && x.rain == null) return `<tr><td>${name(m)}</td><td colspan="5" class="muted">no llega a este día</td></tr>`;
-        return `<tr><td>${name(m)}</td><td>${deg(x.tmax)}</td><td>${deg(x.tmin)}</td><td>${mm(x.rain)}</td><td>${num(x.wind == null ? null : Math.round(x.wind))}</td>
-          <td>${Math.round(100 * (d.tempWeights[m] ?? 0))} / ${Math.round(100 * (d.rainWeights[m] ?? 0))}</td></tr>`;
-      }).join('');
-      const best = data.skill?.temp?.[i]?.holdout;
-      const past = best?.combined != null
-        ? `En días pasados, con esta anticipación, el error típico de temperatura hora a hora fue de ${num(Math.min(best.combined, ...Object.values(best.models)), 1)} a ${num(Math.max(best.combined, ...Object.values(best.models)), 1)} °C según el modelo.` : '';
-      return `<details class="day" data-i="${i}"><summary>
-          <b>${dayName(d.date, i)}</b><span aria-hidden="true">${dayIcon(d)}</span>
-          <span class="temps"><b>${deg(d.tmax)}</b> / ${deg(d.tmin)}<small>${mm(d.rain)}</small></span>
-          ${badge(d.confidence.level)}</summary>
-        <div class="body"><p class="muted">${esc(d.confidence.reasons.join('; '))}. ${past}</p>
-          <div class="scroll"><table class="compact"><thead><tr><th>Modelo</th><th>Máx.</th><th>Mín.</th><th>Lluvia</th><th>Viento</th><th>Peso %</th></tr></thead>
-          <tbody>${rows}<tr class="total"><td>Pronóstico</td><td>${deg(d.tmax)}</td><td>${deg(d.tmin)}</td><td>${mm(d.rain)}</td><td>${num(d.wind == null ? null : Math.round(d.wind))}</td><td></td></tr></tbody></table></div>
-        </div></details>`;
-    }).join('');
-    return cards + '<p class="muted">Viento máximo en km/h. Peso: temperatura / lluvia. Tocá un día para ver qué dice cada modelo. Verde: coinciden. Amarillo: difieren algo. Rojo: se contradicen. Que coincidan no garantiza que acierten.</p>';
-  },
-
-  aciertos() {
-    const k = data.skill;
-    if (!k) return '<p class="card">Todavía no hay historial calculado. Se genera con la actualización automática.</p>';
-    const temp = rankVar === 'temp';
-    const e = k[rankVar][rankLead];
-    const unit = temp ? '°C' : 'mm';
-    const max = Math.max(...e.ranking.map((r) => r.error), 0.001);
-    const list = e.ranking.map((r, i) => `<li><div class="head"><span>${i + 1}. <b>${name(r.model)}</b></span><span>${num(r.error, 2)} ${unit}</span></div>
-      <div class="bar" style="width:${Math.max(3, 100 * r.error / max)}%"></div>
-      <div class="muted">${temp ? `máxima ±${num(r.tmax, 1)}° · mínima ±${num(r.tmin, 1)}°` : `acertó si llovía o no el ${r.hit}% de los días`} · ${r.n} días · peso ${Math.round(100 * (e.weights[r.model] ?? 0))}%</div></li>`).join('');
-    const h = e.holdout;
-    let check;
-    if (h.wins == null) {
-      check = `<p>No hay días suficientes para comprobarlo (${h.n}).</p>`;
-    } else {
-      const all = [['combinado', h.combined], ...Object.entries(h.models)].sort((a, b) => a[1] - b[1]);
-      const rival = Math.min(...Object.values(h.models));
-      const tie = Math.abs(h.combined - rival) < 0.03 * rival ? ' La diferencia es mínima: es casi un empate.' : '';
-      check = `<p class="verdict">${h.wins ? '✅ Sí: la mezcla le ganó a cada modelo por separado.' : `❌ No: la mezcla no le ganó a todos. Por eso se usa solo ${name(e.use)}, el que más acertó en los últimos ${k.window_days} días.`}${tie}</p>
-        <table><thead><tr><th></th><th>Error (${unit})</th></tr></thead><tbody>${all.map(([m, v]) => `<tr class="${m === 'combinado' ? 'total' : ''}"><td>${m === 'combinado' ? 'Mezcla' : name(m)}</td><td>${num(v, 3)}</td></tr>`).join('')}</tbody></table>
-        <p class="muted">${h.n} días de prueba (${h.from} a ${h.to})${temp ? '' : `, ${h.rainy_days} con lluvia`}. Para cada día de prueba, los pesos se calcularon solo con días anteriores.</p>`;
-    }
-    const summary = Array.from({ length: 7 }, (_, n) => {
-      const cell = (v) => {
-        const x = k[v][n].holdout;
-        if (x.wins == null) return '–';
-        const best = Math.min(...Object.values(x.models));
-        return `${x.wins ? '✅' : '❌'} ${num(x.combined, 2)} / ${num(best, 2)}`;
-      };
-      return `<tr><td>${n === 0 ? 'mismo día' : n + (n === 1 ? ' día' : ' días')}</td><td>${cell('temp')}</td><td>${cell('rain')}</td></tr>`;
-    }).join('');
+    const rows = hours.map((h, i) => `${i === 0 || hh(h.t) === 0 ? `<li class="sep">${h.t.startsWith(today) ? 'Hoy' : 'Mañana'}</li>` : ''}
+      <li><span class="time">${hh(h.t)} h</span><span class="emoji">${EMOJI[sky(h)]}</span>
+        <span class="t"><b>${deg(h.temp)}</b><small>ST ${deg(h.feels)}</small></span>
+        <span class="r">${pct(h.prob) ? `<b>${pct(h.prob)}</b>` : ''}<small>${h.rain >= 0.1 && (h.prob == null || h.prob >= 0.3) ? mm(h.rain) : ''}</small></span>
+        <span class="w">${num(h.wind == null ? null : Math.round(h.wind))} km/h<small>${h.dir == null ? '' : cardinal(h.dir)}</small></span></li>`).join('');
     return `
-      <div class="tabs"><button data-var="temp" aria-pressed="${temp}">Temperatura</button><button data-var="rain" aria-pressed="${!temp}">Lluvia</button>
-        <label>Anticipación <select id="lead">${Array.from({ length: 7 }, (_, n) => `<option value="${n}" ${n === rankLead ? 'selected' : ''}>${n === 0 ? 'mismo día' : n + (n === 1 ? ' día antes' : ' días antes')}</option>`).join('')}</select></label></div>
-      <section class="card"><h2>Quién acierta más</h2>
-        <p class="muted">${temp ? 'Error medio de la temperatura hora a hora.' : 'Error (raíz del error cuadrático) de los milímetros caídos entre las 9 y las 9 del día siguiente.'} Menos es mejor. ${e.from ? `Del ${e.from} al ${e.to}.` : ''} ${temp ? '' : `${e.rainy_days} de ${e.n} días con lluvia.`}</p>
-        <ul class="rank">${list}</ul>${e.equal ? '<p>⚠️ Pocos datos: se usan pesos iguales.</p>' : ''}
-        ${rankLead > 2 ? '<p class="muted">El WRF no aparece porque solo llega a 72 horas.</p>' : ''}</section>
-      <section class="card"><h2>¿La mezcla le gana a cada modelo?</h2>${check}</section>
-      <section class="card scroll"><h2>Resumen</h2><table><thead><tr><th>Anticipación</th><th>Temp. (°C)</th><th>Lluvia (mm)</th></tr></thead><tbody>${summary}</tbody></table>
-        <p class="muted">Error de la mezcla / error del mejor modelo individual, en los días de prueba.</p></section>
-      <p class="muted">Observaciones: estación Rosario Aero. ${k.obs.temp_days} días con temperatura (${k.obs.temp_with_fallback} completados con datos del SMN o METAR) y ${k.obs.rain_days} con lluvia (${k.obs.rain_from_metar} sin milímetros oficiales, tomados como secos porque los METAR no informaron lluvia).</p>`;
+      <section class="card"><h2>Temperatura</h2><p class="legend"><i class="l-temp"></i>Temperatura <i class="l-feels"></i>Sensación</p>
+        <div class="chart" data-chart="temp"></div><p class="tip muted">Tocá el gráfico.</p></section>
+      <section class="card"><h2>Chance de lluvia</h2><div class="chart" data-chart="prob"></div><p class="tip muted"></p></section>
+      <section class="card flush"><ul class="hours">${rows}</ul></section>`;
   },
 
-  mas() {
+  dias(c) {
+    const today = artNow().slice(0, 10);
+    const days = Array.from({ length: 7 }, (_, i) => buildDay(c.sources, c.skill, addDays(today, i), i));
+    const all = days.flatMap((d) => [d.tmin, d.tmax]).filter((v) => v != null);
+    const lo = Math.min(...all), span = Math.max(1, Math.max(...all) - lo);
+    return days.map((d, i) => {
+      const kind = daySky(d);
+      const rows = Object.entries(d.stats).filter(([, x]) => x.tmax != null || x.rain != null)
+        .map(([m, x]) => `<tr><td>${MODELS[m].name}</td><td>${deg(x.tmax)}</td><td>${deg(x.tmin)}</td><td>${mm(x.rain)}</td></tr>`).join('');
+      const rain = d.windows.length ? 'Lluvia probable ' + d.windows.map(windowText).join(' y ') : 'Sin horarios de lluvia marcados';
+      return `<details class="day" data-i="${i}"><summary>
+          <span class="emoji" title="${SKY[kind]}">${EMOJI[kind]}</span>
+          <span class="name"><b>${dayName(d.date, i)}</b><small>${d.rain >= 0.5 ? '💧 ' + mm(d.rain) : ''}</small></span>
+          <span class="temps"><em>${deg(d.tmin)}</em><span class="range"><i style="left:${(100 * (d.tmin - lo)) / span}%;right:${100 - (100 * (d.tmax - lo)) / span}%"></i></span><b>${deg(d.tmax)}</b></span>
+          <span class="dot ${d.confidence.level}" title="${LEVEL[d.confidence.level]}"></span></summary>
+        <div class="body">${badge(d.confidence.level)}
+          <p>${rain}. Sensación máxima ${deg(d.feelsMax)}.</p>
+          <p class="muted">${esc(d.confidence.reasons.join(' y '))}.</p>
+          <table><thead><tr><th>Modelo</th><th>Máx.</th><th>Mín.</th><th>Lluvia</th></tr></thead><tbody>${rows}</tbody></table>
+        </div></details>`;
+    }).join('') + `<p class="key"><span class="dot verde"></span>Alta <span class="dot amarillo"></span>Media <span class="dot rojo"></span>Baja confianza</p>`;
+  },
+
+  mas(c) {
     const rows = [
-      ['Pronóstico (Open-Meteo)', when(data.fetchedAt)],
-      ['WRF SMN (corrida)', data.wrf ? when(data.wrf.cycle) : 'no disponible'],
-      ['Medición en el aeropuerto', data.obs ? when(data.obs.time) : 'no disponible'],
-      ['Historial y pesos', data.skill ? when(data.skill.generated) : 'no disponible'],
-      ['Última actualización automática', data.status ? when(data.status.run) : 'no disponible'],
-    ].map(([a, b]) => `<tr><td>${a}</td><td>${b}</td></tr>`).join('');
-    const errors = data.status?.errors?.length ? `<h3>Fallas en la última actualización</h3><ul class="muted">${data.status.errors.map((e) => `<li>${esc(e)}</li>`).join('')}</ul>` : '';
+      ['Ubicación', `${data.place.name}${data.place.auto ? ' (automática)' : ''}`],
+      ['Pronóstico', when(data.fetchedAt)],
+      ['WRF del SMN', data.wrf ? when(data.wrf.cycle) : 'no disponible'],
+      ['Medición del aeropuerto', data.obs ? when(data.obs.time) : 'no disponible'],
+      ['Ajuste de los modelos', data.skill ? when(data.skill.generated) : 'no disponible'],
+    ].map(([a, b]) => `<tr><td>${a}</td><td>${esc(b)}</td></tr>`).join('');
+    const errors = data.status?.errors?.length ? `<p class="muted">Fallas en la última actualización: ${data.status.errors.map(esc).join(' · ')}</p>` : '';
     const theme = document.documentElement.dataset.theme ?? '';
     const a = (url, t) => `<a href="${url}" target="_blank" rel="noopener">${t}</a>`;
     return `
-      <div class="links"><a href="${LINKS.radar}" target="_blank" rel="noopener">Radar SMN ↗</a><a href="${LINKS.alertas}" target="_blank" rel="noopener">Alertas SMN ↗</a></div>
-      <section class="card"><h2>Actualización</h2><div class="scroll"><table><tbody>${rows}</tbody></table></div>${errors}</section>
-      <section class="card"><h2>Tema</h2><div class="tabs">${[['', 'Automático'], ['light', 'Claro'], ['dark', 'Oscuro']].map(([v, t]) => `<button data-theme-set="${v}" aria-pressed="${v === theme}">${t}</button>`).join('')}</div></section>
-      <section class="card"><h2>Fuentes</h2><ul>
-        <li>Pronósticos e historial: ${a('https://open-meteo.com/', 'Weather data by Open-Meteo.com')} (${a('https://creativecommons.org/licenses/by/4.0/', 'CC BY 4.0')}), con modelos de ECMWF (AIFS e IFS), DWD (ICON) y NOAA (GFS). Los valores combinados son un cálculo propio sobre esos datos.</li>
-        <li>WRF 4 km: ${a('https://registry.opendata.aws/smn-ar-wrf-dataset/', 'Servicio Meteorológico Nacional, datos abiertos en AWS')} (${a('https://creativecommons.org/licenses/by/2.5/ar/', 'CC BY 2.5 AR')}).</li>
-        <li>Observaciones de Rosario Aero: partes SYNOP vía ${a('https://www.ogimet.com/', 'OGIMET')}, ${a('https://www.smn.gob.ar/descarga-de-datos', 'datos abiertos del SMN')}, METAR vía ${a('https://aviationweather.gov/', 'aviationweather.gov')} y ${a('https://mesonet.agron.iastate.edu/', 'Iowa Environmental Mesonet')}.</li>
-      </ul><p class="muted">Uso personal, no comercial. No reemplaza las alertas oficiales del SMN.</p></section>`;
+      ${links()}
+      <section class="card"><h2>Actualizado</h2><table><tbody>${rows}</tbody></table>${errors}</section>
+      <section class="card"><h2>Apariencia</h2><div class="seg">${[['', 'Automática'], ['light', 'Clara'], ['dark', 'Oscura']].map(([v, t]) => `<button data-theme-set="${v}" aria-pressed="${v === theme}">${t}</button>`).join('')}</div></section>
+      <section class="card fuentes"><h2>Fuentes</h2>
+        <p>${a('https://open-meteo.com/', 'Weather data by Open-Meteo.com')} (${a('https://creativecommons.org/licenses/by/4.0/', 'CC BY 4.0')}), con modelos de ECMWF, DWD y NOAA.</p>
+        <p>WRF 4 km: ${a('https://registry.opendata.aws/smn-ar-wrf-dataset/', 'Servicio Meteorológico Nacional')} (${a('https://creativecommons.org/licenses/by/2.5/ar/', 'CC BY 2.5 AR')}).</p>
+        <p>Observaciones de Rosario Aero: ${a('https://www.ogimet.com/', 'OGIMET')}, ${a('https://www.smn.gob.ar/descarga-de-datos', 'datos abiertos del SMN')}, ${a('https://aviationweather.gov/', 'aviationweather.gov')} e ${a('https://mesonet.agron.iastate.edu/', 'Iowa Environmental Mesonet')}.</p>
+        <p>Nombre del lugar: ${a('https://www.bigdatacloud.com/', 'BigDataCloud')}.</p>
+        <p class="muted">Los valores combinados son un cálculo propio. Uso personal. No reemplaza las alertas oficiales.</p></section>`;
   },
 };
 
-// Gráficos: una serie cada uno, así no hace falta leyenda ni doble eje.
-function drawCharts(s) {
-  const hs = hourly(s, data.skill, artNow(), 24);
-  const W = 340, H = 150, L = 28, R = 6, T = 14, B = 20;
+// Gráficos de las próximas 24 horas
+function drawCharts(c) {
+  const hs = next24(c);
+  const W = 340, H = 140, L = 30, R = 6, T = 14, B = 20;
   const x = (i) => L + (i + 0.5) * (W - L - R) / 24;
   for (const el of document.querySelectorAll('[data-chart]')) {
     const temp = el.dataset.chart === 'temp';
-    const vals = hs.map((h) => (temp ? h.temp : h.rain));
-    const ok = vals.filter((v) => v != null);
+    const vals = hs.map((h) => (temp ? h.temp : h.prob == null ? null : h.prob * 100));
+    const feels = hs.map((h) => h.feels);
+    const ok = (temp ? [...vals, ...feels] : vals).filter((v) => v != null);
     if (!ok.length) { el.textContent = 'Sin datos.'; continue; }
     const lo = temp ? Math.floor(Math.min(...ok) - 1) : 0;
-    const hi = temp ? Math.ceil(Math.max(...ok) + 1) : Math.max(2, Math.ceil(Math.max(...ok)));
+    const hi = temp ? Math.ceil(Math.max(...ok) + 1) : 100;
     const y = (v) => T + (hi - v) * (H - T - B) / (hi - lo);
-    const grid = [lo, (lo + hi) / 2, hi].map((v) => `<line class="grid" x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}"/><text x="${L - 4}" y="${y(v) + 4}" text-anchor="end">${num(v, Number.isInteger(v) ? 0 : 1)}</text>`).join('');
-    const ticks = hs.map((h, i) => (i % 4 === 0 ? `<text x="${x(i)}" y="${H - 4}" text-anchor="middle">${h.t.slice(11, 13)} h</text>` : '')).join('');
-    let marks = '';
-    if (temp) {
+    const grid = [lo, Math.round((lo + hi) / 2), hi].map((v) => `<line class="grid" x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}"/><text x="${L - 4}" y="${y(v) + 4}" text-anchor="end">${v}${temp ? '°' : '%'}</text>`).join('');
+    const ticks = hs.map((h, i) => (i % 4 === 0 ? `<text x="${x(i)}" y="${H - 4}" text-anchor="middle">${hh(h.t)} h</text>` : '')).join('');
+    const line = (series, cls) => {
       let d = '', pen = 'M';
-      vals.forEach((v, i) => { if (v == null) { pen = 'M'; return; } d += `${pen}${x(i)},${y(v)}`; pen = 'L'; });
-      marks = `<path class="temp" d="${d}"/>`;
-      for (const v of [Math.max(...ok), Math.min(...ok)]) {
-        const i = vals.indexOf(v);
-        marks += `<text class="value" x="${x(i)}" y="${y(v) + (v === Math.max(...ok) ? -6 : 14)}" text-anchor="middle">${deg(v)}</text>`;
-      }
-    } else {
+      series.forEach((v, i) => { if (v == null) { pen = 'M'; return; } d += `${pen}${x(i)},${y(v)}`; pen = 'L'; });
+      return `<path class="${cls}" d="${d}"/>`;
+    };
+    let marks;
+    if (temp) marks = line(feels, 'feels-line') + line(vals, 'temp-line');
+    else {
       const w = (W - L - R) / 24 - 2;
       marks = vals.map((v, i) => {
-        if (!(v >= 0.05)) return '';
+        if (!(v >= 3)) return '';
         const top = y(v), r = Math.min(4, w / 2, y(0) - top);
-        return `<path class="rain" d="M${x(i) - w / 2},${y(0)}V${top + r}q0,${-r} ${r},${-r}h${w - 2 * r}q${r},0 ${r},${r}V${y(0)}Z"/>`;
+        return `<path class="bar" d="M${x(i) - w / 2},${y(0)}V${top + r}q0,${-r} ${r},${-r}h${w - 2 * r}q${r},0 ${r},${r}V${y(0)}Z"/>`;
       }).join('');
-      if (Math.max(...ok) < 0.05) marks = `<text x="${(W + L) / 2}" y="${H / 2 - 8}" text-anchor="middle">Sin lluvia en las próximas 24 horas</text>`;
     }
-    el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${temp ? 'Temperatura' : 'Lluvia'} por hora; los valores están en la tabla de abajo">${grid}${marks}${ticks}<line class="cross" y1="${T}" y2="${H - B}" visibility="hidden"/></svg>`;
+    el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${temp ? 'Temperatura y sensación' : 'Chance de lluvia'} por hora; los valores están en la lista de abajo">${grid}${marks}${ticks}<line class="cross" y1="${T}" y2="${H - B}" visibility="hidden"/></svg>`;
     const svg = el.firstElementChild, cross = svg.querySelector('.cross'), tip = el.nextElementSibling;
     const move = (ev) => {
       const box = svg.getBoundingClientRect();
       const i = Math.max(0, Math.min(23, Math.floor(((ev.clientX - box.left) / box.width * W - L) / ((W - L - R) / 24))));
       cross.setAttribute('x1', x(i)); cross.setAttribute('x2', x(i)); cross.setAttribute('visibility', 'visible');
-      tip.textContent = `${hs[i].t.slice(11, 16)} h: ${temp ? num(vals[i], 1) + ' °C' : mm(vals[i])}`;
+      tip.textContent = temp ? `${hh(hs[i].t)} h: ${deg(hs[i].temp)}, sensación ${deg(hs[i].feels)}`
+        : `${hh(hs[i].t)} h: ${pct(hs[i].prob) || 'menos de 10%'} · ${mm(hs[i].rain)}`;
     };
     el.addEventListener('pointermove', move);
     el.addEventListener('pointerdown', move);
   }
 }
 
+let shown = null;
 function render() {
   const page = views[location.hash.slice(1)] ? location.hash.slice(1) : 'hoy';
-  document.querySelectorAll('nav a').forEach((a) => a.toggleAttribute('aria-current', false));
-  document.querySelector(`nav a[href="#${page}"]`)?.setAttribute('aria-current', 'page');
-  notices();
+  document.querySelectorAll('nav a').forEach((a) => a.removeAttribute('aria-current'));
+  $(`nav a[href="#${page}"]`)?.setAttribute('aria-current', 'page');
   if (!data) {
-    $('#updated').textContent = 'Sin datos';
-    $('#view').innerHTML = `<p class="card">${esc(loadError ?? 'No hay datos.')} Todavía no hay un pronóstico guardado en este teléfono.</p>`;
+    notices(null);
+    $('#view').innerHTML = `<p class="card">${esc(notice ?? 'No hay datos.')} Todavía no hay un pronóstico guardado en este teléfono.</p>`;
     return;
   }
+  const c = context();
+  notices(c);
+  $('#place').textContent = data.place.name;
   $('#updated').textContent = 'Actualizado ' + when(data.fetchedAt);
-  const s = sources();
   const open = [...document.querySelectorAll('details.day[open]')].map((d) => d.dataset.i);
-  $('#view').innerHTML = views[page](s);
-  open.forEach((i) => document.querySelector(`details.day[data-i="${i}"]`)?.setAttribute('open', ''));
-  if (page === 'horas') drawCharts(s);
+  const scroll = $('.strip')?.scrollLeft;
+  $('#view').classList.toggle('enter', shown !== page); // la animación de entrada, solo al cambiar de pantalla
+  shown = page;
+  $('#view').innerHTML = views[page](c);
+  open.forEach((i) => $(`details.day[data-i="${i}"]`)?.setAttribute('open', ''));
+  if (scroll) $('.strip').scrollLeft = scroll;
+  if (page === 'horas') drawCharts(c);
 }
 
 $('#view').addEventListener('click', (ev) => {
-  const b = ev.target.closest('button');
-  if (!b) return;
-  if (b.dataset.var) rankVar = b.dataset.var;
-  else if (b.dataset.themeSet != null) {
-    const v = b.dataset.themeSet;
-    if (v) { document.documentElement.dataset.theme = v; localStorage.setItem('tema', v); }
-    else { delete document.documentElement.dataset.theme; localStorage.removeItem('tema'); }
-  } else return;
+  const v = ev.target.closest('button')?.dataset.themeSet;
+  if (v == null) return;
+  if (v) { document.documentElement.dataset.theme = v; localStorage.setItem('tema', v); }
+  else { delete document.documentElement.dataset.theme; localStorage.removeItem('tema'); }
   render();
-});
-$('#view').addEventListener('change', (ev) => {
-  if (ev.target.id === 'lead') { rankLead = Number(ev.target.value); render(); }
 });
 $('#refresh').addEventListener('click', load);
 addEventListener('hashchange', () => { render(); scrollTo(0, 0); });
 addEventListener('online', load);
-addEventListener('offline', () => { fromCache = true; loadError = 'Sin conexión.'; render(); });
+addEventListener('offline', () => { notice = 'Sin conexión.'; render(); });
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden && (!data || Date.now() - Date.parse(data.fetchedAt) > 30 * 60e3)) load();
+  if (!document.hidden && (!data || Date.now() - Date.parse(data.fetchedAt) > 15 * 60e3)) load();
 });
 
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
 data = readCache();
-if (data) { fromCache = false; render(); }
+if (data) render();
 load();
