@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="es-AR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Clima Rosario</title>
+<meta name="description" content="Pronóstico para Rosario que compara modelos y dice cuánta confianza tenerle.">
+<meta name="theme-color" content="#f3f4f6" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#101113" media="(prefers-color-scheme: dark)">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="styles.css">
+<script>try{const t=localStorage.getItem('tema');if(t)document.documentElement.dataset.theme=t}catch{}</script>
+</head>
+<body>
+<header>
+  <div><h1>Rosario</h1><p id="updated">Cargando…</p></div>
+  <button id="refresh" type="button" aria-label="Actualizar">↻</button>
+</header>
+<div id="notices" role="status"></div>
+<main id="view"><p class="card">Buscando el pronóstico…</p></main>
+<nav aria-label="Secciones">
+  <a href="#hoy">Hoy</a><a href="#horas">24 horas</a><a href="#dias">7 días</a><a href="#aciertos">Aciertos</a><a href="#mas">Más</a>
+</nav>
+<noscript>Esta app necesita JavaScript.</noscript>
+<script type="module" src="app.js"></script>
+</body>
+</html>

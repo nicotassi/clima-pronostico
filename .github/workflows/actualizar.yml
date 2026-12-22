@@ -1,0 +1,60 @@
+name: Actualizar y publicar
+
+on:
+  schedule:
+    - cron: "23 * * * *"   # cada hora; historial y pesos se recalculan una vez por día
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      recalcular:
+        description: "Recalcular historial y pesos ahora"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: actualizar
+  cancel-in-progress: false
+
+jobs:
+  actualizar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.ref_name }}   # la punta de la rama, con los datos ya guardados
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Pruebas
+        if: github.event_name != 'schedule'
+        run: |
+          python -m unittest discover -s tests -t .
+          node --test tests/*.mjs
+      - name: Actualizar datos
+        run: python -m pipeline.update ${{ inputs.recalcular && '--force' || '' }}
+      - name: Guardar datos en el repositorio
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data web/data
+          git diff --cached --quiet && exit 0
+          git commit -m "Datos: actualización automática"
+          git pull --rebase
+          git push
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: web
+      - id: deploy
+        uses: actions/deploy-pages@v5
