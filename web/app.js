@@ -56,16 +56,18 @@ function readCache() {
 async function locate(last) {
   locationNote = null;
   try {
-    const pos = await new Promise((ok, fail) => navigator.geolocation.getCurrentPosition(ok, fail, { timeout: 8000, maximumAge: 10 * 60e3 }));
+    const pos = await new Promise((ok, fail) => navigator.geolocation.getCurrentPosition(ok, fail, { timeout: 15000, maximumAge: 30e3 }));
     const p = { lat: Math.round(pos.coords.latitude * 100) / 100, lon: Math.round(pos.coords.longitude * 100) / 100 };
     if (last && last.lat === p.lat && last.lon === p.lon && last.name !== 'Tu ubicación') return { ...last, auto: true };
     try {
       const g = await getJSON(`https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${p.lat}&longitude=${p.lon}&localityLanguage=es`, 6000);
       return { ...p, name: g.locality || g.city || g.principalSubdivision || 'Tu ubicación', auto: true };
     } catch { return { ...p, name: 'Tu ubicación', auto: true }; }
-  } catch {
+  } catch (error) {
     const p = last ?? DEFAULT_PLACE;
-    locationNote = `No pude saber dónde estás: muestro ${p.name}. Para que sea automático, permitile la ubicación a la app.`;
+    const why = error?.code === 1 ? 'La app no tiene permiso de ubicación. Activalo en Chrome: ⋮ → Configuración → Configuración de sitios → Ubicación.'
+      : 'Revisá que la ubicación del teléfono esté encendida y tocá ↻.';
+    locationNote = `No pude saber dónde estás: muestro ${p.name}. ${why}`;
     return { ...p, auto: false };
   }
 }
@@ -341,9 +343,18 @@ $('#refresh').addEventListener('click', load);
 addEventListener('hashchange', () => { render(); scrollTo(0, 0); });
 addEventListener('online', load);
 addEventListener('offline', () => { notice = 'Sin conexión.'; render(); });
-document.addEventListener('visibilitychange', () => {
-  if (!document.hidden && (!data || Date.now() - Date.parse(data.fetchedAt) > 15 * 60e3)) load();
-});
+// Al volver a la app (queda abierta en segundo plano) y cada 10 minutos mientras se mira,
+// se vuelve a preguntar la ubicación y se actualiza todo.
+const refreshIfOld = (seconds) => {
+  if (!document.hidden && (!data || Date.now() - Date.parse(data.fetchedAt) > seconds * 1000)) load();
+};
+document.addEventListener('visibilitychange', () => refreshIfOld(60));
+addEventListener('pageshow', () => refreshIfOld(60));
+addEventListener('focus', () => refreshIfOld(60));
+setInterval(() => refreshIfOld(10 * 60), 60e3);
+// Si se da o se quita el permiso, actualizar en el momento
+navigator.permissions?.query({ name: 'geolocation' })
+  .then((status) => status.addEventListener('change', () => load())).catch(() => {});
 
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
 data = readCache();
