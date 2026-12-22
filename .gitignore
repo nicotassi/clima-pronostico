@@ -1,0 +1,7 @@
+__pycache__/
+*.tmp
+node_modules/
+.venv/
+# se regeneran en cada publicación
+web/data/obs.json
+web/data/status.json
