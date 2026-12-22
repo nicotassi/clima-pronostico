@@ -9,7 +9,7 @@ const DEFAULT_PLACE = { lat: -32.9, lon: -60.91, name: 'Roldán' };
 const NEAR_KM = 40; // hasta acá valen la medición del aeropuerto, el WRF y los pesos
 const OM_MODELS = ['ecmwf_aifs025_single', 'ecmwf_ifs', 'icon_seamless', 'ncep_gfs_seamless'];
 const omUrl = (p, m) => `https://api.open-meteo.com/v1/forecast?latitude=${p.lat}&longitude=${p.lon}`
-  + '&timezone=America%2FArgentina%2FBuenos_Aires&forecast_days=8&hourly=temperature_2m,apparent_temperature,'
+  + '&timezone=America%2FArgentina%2FBuenos_Aires&forecast_days=8&daily=sunrise,sunset&hourly=temperature_2m,apparent_temperature,'
   + `precipitation,weather_code,wind_speed_10m,wind_direction_10m,wind_gusts_10m,cloud_cover&models=${m}`;
 const LINKS = { radar: 'https://www.smn.gob.ar/radar', alertas: 'https://www.smn.gob.ar/alertas' };
 const CACHE_KEY = 'clima-ultimo';
@@ -28,6 +28,8 @@ const when = (iso) => new Intl.DateTimeFormat('es-AR', {
 const clock = (iso) => new Intl.DateTimeFormat('es-AR', { timeZone: 'America/Argentina/Buenos_Aires', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(iso));
 const dayName = (date, i) => (i === 0 ? 'Hoy' : i === 1 ? 'Mañana'
   : new Intl.DateTimeFormat('es-AR', { weekday: 'long', timeZone: 'UTC' }).format(new Date(date + 'T12:00Z')));
+// "2026-12-22T05:58" (hora argentina) → "5:58"
+const sunTimes = (date) => (data.sun?.[date] ?? []).map((t) => (t ? `${hh(t)}:${t.slice(14, 16)}` : '–'));
 const badge = (level) => `<span class="badge ${level}"><i></i>${LEVEL[level]}</span>`;
 
 let data = null;   // {fetchedAt, place, models, wrf, skill, obs, status, failed}
@@ -76,8 +78,12 @@ async function load() {
     const old = readCache();
     const place = await locate(old?.place);
     const near = km(place, AIRPORT) <= NEAR_KM;
+    let sun = null; // salida y puesta del sol por fecha; no depende del modelo
     const results = await Promise.allSettled([
-      ...OM_MODELS.map((m) => getJSON(omUrl(place, m)).then(parseOpenMeteo).then((h) => {
+      ...OM_MODELS.map((m) => getJSON(omUrl(place, m)).then((json) => {
+        const h = parseOpenMeteo(json);
+        const d = json.daily;
+        if (d?.sunrise && d?.sunset) sun ??= Object.fromEntries(d.time.map((t, i) => [t, [d.sunrise[i], d.sunset[i]]]));
         if (!Object.keys(h).length) throw new Error('respuesta vacía');
         return h;
       })),
@@ -93,7 +99,7 @@ async function load() {
     } else {
       notice = null;
       const [wrf, skill, obs, status] = [4, 5, 6, 7].map(val);
-      data = { fetchedAt: new Date().toISOString(), place, models, failed, wrf, skill: skill ?? old?.skill, obs, status };
+      data = { fetchedAt: new Date().toISOString(), place, sun, models, failed, wrf, skill: skill ?? old?.skill, obs, status };
       try { localStorage.setItem(CACHE_KEY, JSON.stringify(data)); } catch { /* sin espacio */ }
     }
   } finally {
@@ -168,6 +174,7 @@ const views = {
     const min = day.tmin == null || !o ? day.tmin : Math.min(day.tmin, o.temp);
     const strip = hours.map((x, i) => `<li><small>${i === 0 ? 'Ahora' : hh(x.t) + ' h'}</small><span class="emoji">${EMOJI[sky(x)]}</span>
       <b>${deg(i === 0 ? temp : x.temp)}</b><small class="drop-pct">${pct(x.prob)}</small></li>`).join('');
+    const [rise, set] = sunTimes(today);
     return `
       <section class="hero">
         <div class="hero-top">
@@ -184,6 +191,8 @@ const views = {
         <div class="tile"><small>Lluvia hoy</small><b>${mm(day.rain)}</b></div>
         <div class="tile"><small>Viento ${dir != null && wind >= 2 ? 'del ' + cardinal(dir) : ''}</small><b>${num(wind == null ? null : Math.round(wind))} <em>km/h</em></b></div>
         <div class="tile"><small>Ráfagas hoy</small><b>${num(day.gust == null ? null : Math.round(day.gust))} <em>km/h</em></b></div>
+        ${rise ? `<div class="tile"><small>🌅 Amanece</small><b>${rise}</b></div>
+        <div class="tile"><small>🌇 Atardece</small><b>${set}</b></div>` : ''}
       </div>
       <section class="card">${badge(day.confidence.level)}<p class="muted">${esc(day.confidence.reasons.join(' y '))}.</p></section>
       ${links()}`;
@@ -221,6 +230,7 @@ const views = {
           <span class="dot ${d.confidence.level}" title="${LEVEL[d.confidence.level]}"></span></summary>
         <div class="body">${badge(d.confidence.level)}
           <p>${rain}. Sensación máxima ${deg(d.feelsMax)}.</p>
+          ${sunTimes(d.date).length ? `<p>🌅 Amanece ${sunTimes(d.date)[0]} · 🌇 Atardece ${sunTimes(d.date)[1]}</p>` : ''}
           <p class="muted">${esc(d.confidence.reasons.join(' y '))}.</p>
           <table><thead><tr><th>Modelo</th><th>Máx.</th><th>Mín.</th><th>Lluvia</th></tr></thead><tbody>${rows}</tbody></table>
         </div></details>`;
