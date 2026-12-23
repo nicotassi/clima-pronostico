@@ -66,7 +66,7 @@ async function locate(last) {
   } catch (error) {
     const p = last ?? DEFAULT_PLACE;
     const why = error?.code === 1 ? 'La app no tiene permiso de ubicación. Activalo en Chrome: ⋮ → Configuración → Configuración de sitios → Ubicación.'
-      : 'Revisá que la ubicación del teléfono esté encendida y tocá ↻.';
+      : 'Revisá que la ubicación del equipo esté encendida y tocá ↻.';
     locationNote = `No pude saber dónde estás: muestro ${p.name}. ${why}`;
     return { ...p, auto: false };
   }
@@ -266,9 +266,10 @@ const views = {
 // Gráficos de las próximas 24 horas
 function drawCharts(c) {
   const hs = next24(c);
-  const W = 340, H = 140, L = 30, R = 6, T = 14, B = 20;
-  const x = (i) => L + (i + 0.5) * (W - L - R) / 24;
+  const L = 30, R = 6, T = 14, B = 20;
   for (const el of document.querySelectorAll('[data-chart]')) {
+    const W = Math.max(280, el.clientWidth), H = W > 500 ? 190 : 140;
+    const x = (i) => L + (i + 0.5) * (W - L - R) / 24;
     const temp = el.dataset.chart === 'temp';
     const vals = hs.map((h) => (temp ? h.temp : h.prob == null ? null : h.prob * 100));
     const feels = hs.map((h) => h.feels);
@@ -326,6 +327,7 @@ function render() {
   const scroll = $('.strip')?.scrollLeft;
   $('#view').classList.toggle('enter', shown !== page); // la animación de entrada, solo al cambiar de pantalla
   shown = page;
+  $('#view').dataset.page = page;
   $('#view').innerHTML = views[page](c);
   open.forEach((i) => $(`details.day[data-i="${i}"]`)?.setAttribute('open', ''));
   if (scroll) $('.strip').scrollLeft = scroll;
@@ -340,6 +342,11 @@ $('#view').addEventListener('click', (ev) => {
   render();
 });
 $('#refresh').addEventListener('click', load);
+let resize;
+addEventListener('resize', () => {
+  clearTimeout(resize);
+  resize = setTimeout(() => { if (data && location.hash === '#horas') drawCharts(context()); }, 150);
+});
 addEventListener('hashchange', () => { render(); scrollTo(0, 0); });
 addEventListener('online', load);
 addEventListener('offline', () => { notice = 'Sin conexión.'; render(); });
